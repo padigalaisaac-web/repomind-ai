@@ -182,12 +182,13 @@ async def test_http_embedder_openai_passes_768_dimensions_and_avoids_double_v1(
             embedding_provider="openai",
             embedding_model="text-embedding-3-small",
             embedding_base_url="https://api.openai.com/v1",
-            embedding_api_key="sk-test",
+            openai_api_key="sk-shared-test",
         )
     )
     vec = await embedder.embed_query("hello world")
     assert len(vec) == EMBEDDING_DIMENSION
     assert captured["url"] == "https://api.openai.com/v1/embeddings"
+    assert captured["headers"]["Authorization"] == "Bearer sk-shared-test"
     assert captured["json"] == {
         "model": "text-embedding-3-small",
         "input": ["hello world"],

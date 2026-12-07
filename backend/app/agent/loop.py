@@ -33,6 +33,7 @@ class AgentSettings(BaseSettings):
     llm_provider: Literal["openai", "local_grounded"] = "openai"
     llm_base_url: str = "http://localhost:11434/v1"
     llm_api_key: str | None = None
+    openai_api_key: str | None = None
     llm_model: str = "qwen2.5-coder:7b"
     llm_timeout: float = 60.0
     max_steps: int = MAX_AGENT_STEPS
@@ -79,7 +80,7 @@ class OpenAICompatibleLLMClient:
 
     def __init__(self, settings: AgentSettings) -> None:
         self._base_url = settings.llm_base_url.rstrip("/")
-        self._api_key = settings.llm_api_key
+        self._api_key = settings.llm_api_key or settings.openai_api_key
         self._model = settings.llm_model
         self._timeout = settings.llm_timeout
 
