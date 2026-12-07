@@ -128,8 +128,11 @@ class HttpEmbedder:
                 raise ValueError("Ollama /api/embed response missing 'embeddings' list")
             return self._validate_vectors(vectors, len(batch))
 
-        url = f"{self._base_url}/v1/embeddings"
+        base = self._base_url.rstrip("/")
+        url = f"{base}/embeddings" if base.endswith("/v1") else f"{base}/v1/embeddings"
         payload = {"model": self._model, "input": batch}
+        if "text-embedding-3" in self._model:
+            payload["dimensions"] = self._dimension
         response = await client.post(url, json=payload, headers=self._headers())
         response.raise_for_status()
         data = response.json()

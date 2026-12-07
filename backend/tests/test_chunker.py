@@ -2,6 +2,7 @@ import math
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from app.models.chunk import EMBEDDING_DIMENSION
@@ -12,7 +13,7 @@ from app.services.chunker import (
     chunk_python,
     chunk_text,
 )
-from app.services.embedder import DeterministicEmbedder
+from app.services.embedder import DeterministicEmbedder, EmbeddingSettings, HttpEmbedder
 from app.services.ingest import ingest_repository, iter_repo_files
 
 
@@ -156,6 +157,42 @@ async def test_deterministic_embedder_returns_normalized_768d_vectors() -> None:
     assert vectors[0] == vectors[1]
     norm = math.sqrt(sum(v * v for v in vectors[0]))
     assert math.isclose(norm, 1.0, rel_tol=1e-6)
+
+
+@pytest.mark.asyncio
+async def test_http_embedder_openai_passes_768_dimensions_and_avoids_double_v1(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_post(self, url, json=None, headers=None):
+        captured["url"] = str(url)
+        captured["json"] = json
+        captured["headers"] = headers
+        req = httpx.Request("POST", str(url))
+        return httpx.Response(
+            200,
+            request=req,
+            json={"data": [{"index": 0, "embedding": [0.1] * EMBEDDING_DIMENSION}]},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    embedder = HttpEmbedder(
+        EmbeddingSettings(
+            embedding_provider="openai",
+            embedding_model="text-embedding-3-small",
+            embedding_base_url="https://api.openai.com/v1",
+            embedding_api_key="sk-test",
+        )
+    )
+    vec = await embedder.embed_query("hello world")
+    assert len(vec) == EMBEDDING_DIMENSION
+    assert captured["url"] == "https://api.openai.com/v1/embeddings"
+    assert captured["json"] == {
+        "model": "text-embedding-3-small",
+        "input": ["hello world"],
+        "dimensions": 768,
+    }
 
 
 @pytest.mark.asyncio
