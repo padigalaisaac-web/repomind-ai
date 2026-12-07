@@ -133,9 +133,13 @@ class HttpEmbedder:
             return self._validate_vectors(vectors, len(batch))
 
         base = self._base_url.rstrip("/")
-        url = f"{base}/embeddings" if base.endswith("/v1") else f"{base}/v1/embeddings"
+        url = (
+            f"{base}/embeddings"
+            if base.endswith(("/v1", "/openai"))
+            else f"{base}/v1/embeddings"
+        )
         payload = {"model": self._model, "input": batch}
-        if "text-embedding-3" in self._model:
+        if "text-embedding-3" in self._model or "gemini-embedding" in self._model:
             payload["dimensions"] = self._dimension
         response = await client.post(url, json=payload, headers=self._headers())
         response.raise_for_status()

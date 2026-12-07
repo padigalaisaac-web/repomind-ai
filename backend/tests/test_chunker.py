@@ -197,6 +197,44 @@ async def test_http_embedder_openai_passes_768_dimensions_and_avoids_double_v1(
 
 
 @pytest.mark.asyncio
+async def test_http_embedder_gemini_openai_compat_avoids_extra_v1(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_post(self, url, json=None, headers=None):
+        captured["url"] = str(url)
+        captured["json"] = json
+        req = httpx.Request("POST", str(url))
+        return httpx.Response(
+            200,
+            request=req,
+            json={"data": [{"index": 0, "embedding": [0.2] * EMBEDDING_DIMENSION}]},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    embedder = HttpEmbedder(
+        EmbeddingSettings(
+            embedding_provider="openai",
+            embedding_model="gemini-embedding-001",
+            embedding_base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            llm_api_key="AIza-test",
+        )
+    )
+    vec = await embedder.embed_query("hello gemini")
+    assert len(vec) == EMBEDDING_DIMENSION
+    assert (
+        captured["url"]
+        == "https://generativelanguage.googleapis.com/v1beta/openai/embeddings"
+    )
+    assert captured["json"] == {
+        "model": "gemini-embedding-001",
+        "input": ["hello gemini"],
+        "dimensions": 768,
+    }
+
+
+@pytest.mark.asyncio
 async def test_ingest_repository_filters_ignored_dirs_and_creates_chunks(tmp_path: Path) -> None:
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "config.py").write_text("x = 1\n", encoding="utf-8")
