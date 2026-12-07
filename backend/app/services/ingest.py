@@ -29,6 +29,15 @@ DEFAULT_IGNORED_DIRS: frozenset[str] = frozenset(
     }
 )
 
+DEFAULT_IGNORED_FILES: frozenset[str] = frozenset(
+    {
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "dataset.json",
+    }
+)
+
 DEFAULT_ALLOWED_EXTENSIONS: frozenset[str] = frozenset(
     {
         ".py",
@@ -77,6 +86,8 @@ def iter_repo_files(
         dirnames[:] = sorted(d for d in dirnames if d not in ignored)
         root_path = Path(root)
         for filename in sorted(filenames):
+            if filename in DEFAULT_IGNORED_FILES:
+                continue
             candidate = root_path / filename
             if candidate.suffix.lower() not in allowed:
                 continue
@@ -112,6 +123,13 @@ def _build_orm_chunks(
     ]
 
 
+def _embedding_input(chunk: CodeChunk) -> str:
+    """Format chunk metadata + content so file paths and symbols inform embeddings."""
+    if chunk.symbol_name:
+        return f"{chunk.file_path}\n{chunk.symbol_name}\n{chunk.content}"
+    return f"{chunk.file_path}\n{chunk.content}"
+
+
 async def ingest_file(
     session: AsyncSession,
     repo_root: Path,
@@ -135,7 +153,7 @@ async def ingest_file(
     if not raw_chunks:
         return 0, deleted
 
-    embeddings = await embedder.embed_texts([c.content for c in raw_chunks])
+    embeddings = await embedder.embed_texts([_embedding_input(c) for c in raw_chunks])
     orm_chunks = _build_orm_chunks(raw_chunks, embeddings)
     session.add_all(orm_chunks)
     return len(orm_chunks), deleted

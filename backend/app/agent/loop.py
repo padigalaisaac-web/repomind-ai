@@ -134,6 +134,76 @@ _DOCSTRING_RE = re.compile(r'^[ \t]*(?:"""|\'\'\')([\s\S]*?)(?:"""|\'\'\')', re.
 _SYMBOL_CANDIDATE_RE = re.compile(
     r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+|[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*)\b"
 )
+_QUERY_FILLER_WORDS = frozenset(
+    {
+        "where",
+        "what",
+        "which",
+        "when",
+        "how",
+        "why",
+        "does",
+        "did",
+        "are",
+        "was",
+        "were",
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "into",
+        "that",
+        "this",
+        "code",
+        "file",
+        "files",
+        "function",
+        "class",
+        "method",
+        "implemented",
+        "defined",
+        "work",
+        "works",
+        "repo",
+        "repository",
+        "explain",
+        "show",
+        "tell",
+    }
+)
+
+
+def _has_relevant_evidence(raw_query: str, hits: list[dict[str, Any]]) -> bool:
+    """Return True only if retrieved hits contain concrete evidence matching query terms."""
+    if not hits:
+        return False
+
+    symbol_match = _SYMBOL_CANDIDATE_RE.search(raw_query)
+    if symbol_match:
+        sym = symbol_match.group(1).lower()
+        return any(
+            sym in str(h.get("symbol_name") or "").lower()
+            or sym in str(h.get("file_path") or "").lower()
+            or sym in str(h.get("content") or "").lower()
+            for h in hits
+        )
+
+    keywords = [
+        tok.lower()
+        for tok in re.findall(r"[A-Za-z0-9_]{3,}", raw_query)
+        if tok.lower() not in _QUERY_FILLER_WORDS
+    ]
+    if not keywords:
+        return True
+
+    combined_corpus = "\n".join(
+        f"{h.get('file_path', '')} {h.get('symbol_name', '')} {h.get('content', '')}".lower()
+        for h in hits[:3]
+    )
+    matched = sum(1 for kw in set(keywords) if kw in combined_corpus)
+    required = 1 if len(set(keywords)) == 1 else max(2, (len(set(keywords)) + 1) // 2)
+    return matched >= required
 
 
 def _describe_file_role(file_path: str) -> str:
@@ -266,12 +336,12 @@ class LocalGroundedLLMClient:
             elif isinstance(parsed, dict) and "file_path" in parsed and "error" not in parsed:
                 collected_hits.append(parsed)
 
-        if not collected_hits:
+        if not collected_hits or not _has_relevant_evidence(raw_query, collected_hits):
             return LLMResponse(
                 content=(
-                    f"I couldn't find any code matching **{raw_query}** in the indexed repository.\n\n"
-                    "- Make sure you ingested a repository at the top of the page first.\n"
-                    "- Try using a simpler keyword or exact function name (like `chunk_python` or `ingest`)."
+                    f"I couldn't find anything matching **{raw_query}** in the indexed repository.\n\n"
+                    "- No files, symbols, or functions in the codebase matched those terms.\n"
+                    "- Make sure the right repository is ingested, or try a symbol or file name that exists in this project."
                 )
             )
 
@@ -363,6 +433,19 @@ def _is_observed_citation(
     )
 
 
+_REFUSAL_PHRASES = (
+    "i couldn't find",
+    "could not find",
+    "not found in the indexed repository",
+    "no indexed code chunks matched",
+)
+
+
+def _is_refusal(answer: str) -> bool:
+    low = answer.lower()
+    return any(phrase in low for phrase in _REFUSAL_PHRASES)
+
+
 def enforce_strict_citations(
     answer: str,
     observed_sources: list[dict[str, Any]],
@@ -387,7 +470,7 @@ def enforce_strict_citations(
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\s+([.,;:])", r"\1", cleaned).strip()
 
-    if not valid_citations and observed_sources:
+    if not valid_citations and observed_sources and not _is_refusal(cleaned):
         for src in observed_sources:
             canonical = format_citation(
                 str(src["file_path"]),

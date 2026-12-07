@@ -1,4 +1,5 @@
 import math
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -12,6 +13,52 @@ from app.services.embedder import Embedder, get_embedder
 
 RetrievalMode = Literal["vector_only", "hybrid_rrf"]
 DEFAULT_RRF_K = 60
+
+_LEXICAL_TOKEN_RE = re.compile(r"[A-Za-z0-9_]{2,}")
+_LEXICAL_STOPWORDS = frozenset(
+    {
+        "where",
+        "what",
+        "when",
+        "which",
+        "who",
+        "how",
+        "why",
+        "does",
+        "do",
+        "did",
+        "are",
+        "is",
+        "was",
+        "were",
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "into",
+        "that",
+        "this",
+        "using",
+        "used",
+        "implemented",
+        "defined",
+        "configured",
+        "rendered",
+        "render",
+        "split",
+        "switch",
+        "between",
+        "against",
+        "remove",
+        "highlighting",
+        "highlighted",
+        "answers",
+        "files",
+        "lines",
+        "buttons",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,9 +188,27 @@ def build_vector_search_stmt(query_embedding: Sequence[float], limit: int):
     )
 
 
+def _to_or_websearch_query(query_text: str) -> str:
+    """Convert multi-word natural language into an OR-joined websearch query."""
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for tok in _LEXICAL_TOKEN_RE.findall(query_text):
+        low = tok.lower()
+        if low in _LEXICAL_STOPWORDS or low in seen:
+            continue
+        seen.add(low)
+        tokens.append(tok)
+    if len(tokens) >= 2:
+        return " OR ".join(tokens[:12])
+    if len(tokens) == 1:
+        return tokens[0]
+    return query_text.strip()
+
+
 def build_lexical_search_stmt(query_text: str, limit: int):
     """Build SQLAlchemy select statement for PostgreSQL tsvector full-text search."""
-    ts_query = func.websearch_to_tsquery("english", query_text)
+    expanded = _to_or_websearch_query(query_text)
+    ts_query = func.websearch_to_tsquery("english", expanded)
     lexical_score = func.ts_rank_cd(Chunk.tsv, ts_query).label("lexical_score")
     return (
         select(
@@ -225,7 +290,7 @@ async def _retrieve_with_session(
     if mode == "vector_only":
         return await _vector_search(session, query_embedding, limit=top_k)
 
-    fetch_limit = candidate_k if candidate_k is not None else max(top_k * 3, 20)
+    fetch_limit = candidate_k if candidate_k is not None else max(top_k * 10, 50)
     vector_hits = await _vector_search(session, query_embedding, limit=fetch_limit)
     lexical_hits = await _lexical_search(session, query, limit=fetch_limit)
     return reciprocal_rank_fusion(

@@ -625,3 +625,52 @@ async def test_local_grounded_llm_produces_beginner_friendly_summary() -> None:
     tool_calls = [d for n, d in _parse_sse(resp.text) if n == "tool_call"]
     grep_call = next(t for t in tool_calls if t["tool"] == "exact_symbol_grep")
     assert grep_call["arguments"]["symbol"] == "chunk_python"
+
+
+@pytest.mark.asyncio
+async def test_local_grounded_llm_refuses_out_of_repo_trick_question() -> None:
+    unrelated_vec_rows = [
+        SimpleNamespace(
+            id=99,
+            file_path="app/core/db.py",
+            start_line=1,
+            end_line=15,
+            symbol_name="DatabaseSettings",
+            content="class DatabaseSettings(BaseSettings): database_url: str",
+            cosine_distance=0.88,
+        )
+    ]
+    session = _make_mock_session([[], unrelated_vec_rows, [], []])
+    redis = FakeRedis()
+    app = create_app()
+
+    async def _override_db():
+        yield session
+
+    async def _override_redis():
+        yield redis
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_redis] = _override_redis
+    app.dependency_overrides[get_llm_client] = lambda: LocalGroundedLLMClient()
+    app.dependency_overrides[get_embedder_dep] = lambda: DeterministicEmbedder()
+    app.dependency_overrides[get_rate_limit_settings] = lambda: RateLimitSettings(
+        rate_limit_requests=20,
+        rate_limit_window_seconds=60,
+    )
+    app.dependency_overrides[get_agent_settings] = lambda: AgentSettings(max_steps=4)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        resp = await client.post(
+            "/chat",
+            json={"query": "Where is nonexistent_stripe_webhook_handler implemented?"},
+        )
+
+    assert resp.status_code == 200
+    done = next(d for n, d in _parse_sse(resp.text) if n == "done")
+    assert "couldn't find anything matching" in done["answer"].lower()
+    assert done["citations"] == []
+    assert "[app/core/db.py" not in done["answer"]
