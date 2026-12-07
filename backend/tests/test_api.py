@@ -12,6 +12,7 @@ from app.agent.loop import (
     LLMResponse,
     LLMToolCall,
     LocalGroundedLLMClient,
+    enforce_strict_citations,
 )
 from app.api.chat import (
     get_agent_settings,
@@ -674,3 +675,18 @@ async def test_local_grounded_llm_refuses_out_of_repo_trick_question() -> None:
     assert "couldn't find anything matching" in done["answer"].lower()
     assert done["citations"] == []
     assert "[app/core/db.py" not in done["answer"]
+
+
+def test_enforce_strict_citations_expands_comma_grouped_citations() -> None:
+    observed = [
+        {"file_path": "app/a.py", "start_line": 1, "end_line": 10},
+        {"file_path": "app/b.py", "start_line": 20, "end_line": 30},
+    ]
+    cleaned, citations = enforce_strict_citations(
+        "See [app/a.py:1-10, app/b.py:20-30, fake/c.py:1-5].",
+        observed,
+    )
+    assert citations == ["[app/a.py:1-10]", "[app/b.py:20-30]"]
+    assert "[fake/c.py" not in cleaned
+    assert "[app/a.py:1-10]" in cleaned
+    assert "[app/b.py:20-30]" in cleaned

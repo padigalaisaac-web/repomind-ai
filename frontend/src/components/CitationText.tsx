@@ -10,8 +10,11 @@ export interface ParsedCitation {
   endLine: number;
 }
 
+const SINGLE_CITATION_RE = /\[[^\[\]:\s]+:\d+(?:-\d+)?\]/;
+const MULTI_CITATION_GROUP_RE =
+  /\[[^\[\]:\s]+:\d+(?:-\d+)?(?:\s*,\s*[^\[\]:\s]+:\d+(?:-\d+)?)+\]/;
 const INLINE_TOKEN_RE =
-  /(\[[^\[\]:\s]+:\d+(?:-\d+)?\]|\*\*[^*]+\*\*|`[^`]+`)/g;
+  /(\[[^\[\]:\s]+:\d+(?:-\d+)?(?:\s*,\s*[^\[\]:\s]+:\d+(?:-\d+)?)*\]|\*\*[^*]+\*\*|`[^`]+`)/g;
 
 export function parseCitationToken(token: string): ParsedCitation | null {
   const match = /^\[([^\[\]:\s]+):(\d+)(?:-(\d+))?\]$/.exec(token.trim());
@@ -24,6 +27,31 @@ export function parseCitationToken(token: string): ParsedCitation | null {
     startLine,
     endLine: Math.max(startLine, endLine),
   };
+}
+
+function renderCitationButton(
+  citation: ParsedCitation,
+  key: string,
+  activeCitation: string | null | undefined,
+  onSelectCitation: (citation: ParsedCitation) => void
+): ReactNode {
+  const isActive = activeCitation === citation.raw;
+  return (
+    <button
+      key={key}
+      type="button"
+      onClick={() => onSelectCitation(citation)}
+      title={`Inspect ${citation.filePath} lines ${citation.startLine}-${citation.endLine}`}
+      className={`mx-0.5 inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-xs transition ${
+        isActive
+          ? "bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400"
+          : "bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30 hover:bg-cyan-500/25 hover:text-cyan-100"
+      }`}
+    >
+      <FileCode2 className="h-3 w-3 shrink-0" />
+      <span>{citation.raw}</span>
+    </button>
+  );
 }
 
 function renderInline(
@@ -41,25 +69,35 @@ function renderInline(
     }
 
     const token = match[0];
-    const citation = parseCitationToken(token);
-    if (citation) {
-      const isActive = activeCitation === citation.raw;
-      nodes.push(
-        <button
-          key={`cite-${idx}-${citation.raw}`}
-          type="button"
-          onClick={() => onSelectCitation(citation)}
-          title={`Inspect ${citation.filePath} lines ${citation.startLine}-${citation.endLine}`}
-          className={`mx-0.5 inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-xs transition ${
-            isActive
-              ? "bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400"
-              : "bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30 hover:bg-cyan-500/25 hover:text-cyan-100"
-          }`}
-        >
-          <FileCode2 className="h-3 w-3 shrink-0" />
-          <span>{citation.raw}</span>
-        </button>
-      );
+    if (MULTI_CITATION_GROUP_RE.test(token)) {
+      const items = token
+        .slice(1, -1)
+        .split(",")
+        .map((part) => parseCitationToken(`[${part.trim()}]`))
+        .filter((item): item is ParsedCitation => item !== null);
+      items.forEach((citation, subIdx) => {
+        if (subIdx > 0) nodes.push(" ");
+        nodes.push(
+          renderCitationButton(
+            citation,
+            `cite-${idx}-${subIdx}-${citation.raw}`,
+            activeCitation,
+            onSelectCitation
+          )
+        );
+      });
+    } else if (SINGLE_CITATION_RE.test(token)) {
+      const citation = parseCitationToken(token);
+      if (citation) {
+        nodes.push(
+          renderCitationButton(
+            citation,
+            `cite-${idx}-${citation.raw}`,
+            activeCitation,
+            onSelectCitation
+          )
+        );
+      }
     } else if (token.startsWith("**") && token.endsWith("**")) {
       nodes.push(
         <strong key={`bold-${idx}`} className="font-semibold text-zinc-100">
@@ -101,20 +139,34 @@ export function CitationText({
   const lines = text.split(/\r?\n/);
   const blocks: ReactNode[] = [];
   let listItems: string[] = [];
+  let orderedItems: string[] = [];
   let i = 0;
 
   const flushList = () => {
-    if (listItems.length === 0) return;
-    blocks.push(
-      <ul key={`list-${blocks.length}`} className="my-1.5 list-disc space-y-1 pl-5">
-        {listItems.map((item, idx) => (
-          <li key={idx} className="leading-relaxed text-zinc-200">
-            {renderInline(item, activeCitation, onSelectCitation)}
-          </li>
-        ))}
-      </ul>
-    );
-    listItems = [];
+    if (listItems.length > 0) {
+      blocks.push(
+        <ul key={`list-${blocks.length}`} className="my-1.5 list-disc space-y-1 pl-5">
+          {listItems.map((item, idx) => (
+            <li key={idx} className="leading-relaxed text-zinc-200">
+              {renderInline(item, activeCitation, onSelectCitation)}
+            </li>
+          ))}
+        </ul>
+      );
+      listItems = [];
+    }
+    if (orderedItems.length > 0) {
+      blocks.push(
+        <ol key={`olist-${blocks.length}`} className="my-1.5 list-decimal space-y-1 pl-5">
+          {orderedItems.map((item, idx) => (
+            <li key={idx} className="leading-relaxed text-zinc-200">
+              {renderInline(item, activeCitation, onSelectCitation)}
+            </li>
+          ))}
+        </ol>
+      );
+      orderedItems = [];
+    }
   };
 
   while (i < lines.length) {
@@ -141,8 +193,17 @@ export function CitationText({
     }
 
     const bulletMatch = /^\s*[-*]\s+(.+)$/.exec(line);
-    if (bulletMatch) {
+    if (bulletMatch && !/^\s*\*\*\*/.test(line)) {
+      if (orderedItems.length > 0) flushList();
       listItems.push(bulletMatch[1]);
+      i += 1;
+      continue;
+    }
+
+    const orderedMatch = /^\s*\d+\.\s+(.+)$/.exec(line);
+    if (orderedMatch) {
+      if (listItems.length > 0) flushList();
+      orderedItems.push(orderedMatch[1]);
       i += 1;
       continue;
     }
@@ -151,6 +212,14 @@ export function CitationText({
 
     if (!line.trim()) {
       blocks.push(<div key={`sp-${blocks.length}`} className="h-2" />);
+    } else if (/^\s*(?:---+|\*\*\*+)\s*$/.test(line)) {
+      blocks.push(<hr key={`hr-${blocks.length}`} className="my-3 border-zinc-800" />);
+    } else if (line.startsWith("#### ")) {
+      blocks.push(
+        <h4 key={`h4-${blocks.length}`} className="mt-2 text-xs font-semibold uppercase tracking-wide text-zinc-300">
+          {renderInline(line.slice(5), activeCitation, onSelectCitation)}
+        </h4>
+      );
     } else if (line.startsWith("### ")) {
       blocks.push(
         <h4 key={`h4-${blocks.length}`} className="mt-2 font-semibold text-zinc-100">

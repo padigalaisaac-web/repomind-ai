@@ -15,6 +15,9 @@ from app.services.retriever import RetrievalMode
 
 MAX_AGENT_STEPS = 4
 CITATION_RE = re.compile(r"\[([^\[\]:\s]+):(\d+)-(\d+)\]")
+_MULTI_CITATION_GROUP_RE = re.compile(
+    r"\[([^\[\]:\s]+:\d+(?:-\d+)?(?:\s*,\s*[^\[\]:\s]+:\d+(?:-\d+)?)+)\]"
+)
 
 SYSTEM_PROMPT = (
     "You are RepoMind-AI, a friendly code repository assistant. "
@@ -53,6 +56,7 @@ class LLMToolCall:
     id: str
     name: str
     arguments: dict[str, Any]
+    extra_content: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +130,7 @@ class OpenAICompatibleLLMClient:
                     id=str(call.get("id") or f"call_{idx}"),
                     name=str(fn.get("name", "")),
                     arguments=args,
+                    extra_content=call.get("extra_content"),
                 )
             )
         return LLMResponse(content=message.get("content"), tool_calls=parsed_calls)
@@ -467,7 +472,12 @@ def enforce_strict_citations(
             valid_citations.append(canonical)
         return canonical
 
-    cleaned = CITATION_RE.sub(_replace_match, answer)
+    def _split_multi_group(match: re.Match[str]) -> str:
+        items = [part.strip() for part in match.group(1).split(",") if part.strip()]
+        return ", ".join(f"[{item}]" for item in items)
+
+    expanded = _MULTI_CITATION_GROUP_RE.sub(_split_multi_group, answer)
+    cleaned = CITATION_RE.sub(_replace_match, expanded)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\s+([.,;:])", r"\1", cleaned).strip()
 
@@ -540,6 +550,11 @@ async def run_agent_stream(
                             "name": tc.name,
                             "arguments": json.dumps(tc.arguments),
                         },
+                        **(
+                            {"extra_content": tc.extra_content}
+                            if tc.extra_content is not None
+                            else {}
+                        ),
                     }
                     for tc in response.tool_calls
                 ],
