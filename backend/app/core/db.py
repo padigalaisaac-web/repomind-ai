@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from redis.asyncio import Redis
@@ -28,7 +29,37 @@ class DatabaseSettings(BaseSettings):
     )
 
 
+def normalize_async_database_url(raw_url: str) -> tuple[str, dict[str, object]]:
+    """Normalize Neon/Supabase Postgres URLs and sslmode params for asyncpg."""
+    url = raw_url.strip()
+    if url.startswith("postgres://"):
+        url = "postgresql+asyncpg://" + url[len("postgres://") :]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+asyncpg://" + url[len("postgresql://") :]
+
+    parts = urlsplit(url)
+    query_items = parse_qsl(parts.query, keep_blank_values=True)
+    filtered_query: list[tuple[str, str]] = []
+    connect_args: dict[str, object] = {}
+
+    for key, value in query_items:
+        low = key.lower()
+        if low == "sslmode":
+            if value and value.lower() != "disable":
+                connect_args["ssl"] = value.lower()
+            continue
+        if low == "channel_binding":
+            continue
+        filtered_query.append((key, value))
+
+    normalized = urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(filtered_query), parts.fragment)
+    )
+    return normalized, connect_args
+
+
 settings = DatabaseSettings()
+_db_url, _db_connect_args = normalize_async_database_url(settings.database_url)
 
 
 class Base(DeclarativeBase):
@@ -36,11 +67,12 @@ class Base(DeclarativeBase):
 
 
 engine: AsyncEngine = create_async_engine(
-    settings.database_url,
+    _db_url,
     echo=settings.db_echo,
     pool_size=settings.db_pool_size,
     max_overflow=settings.db_max_overflow,
     pool_pre_ping=True,
+    connect_args=_db_connect_args,
 )
 
 async_session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(

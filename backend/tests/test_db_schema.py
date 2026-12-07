@@ -1,7 +1,7 @@
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateIndex, CreateTable
 
-from app.core.db import DatabaseSettings
+from app.core.db import DatabaseSettings, normalize_async_database_url
 from app.models.chunk import EMBEDDING_DIMENSION, Chunk
 
 
@@ -10,6 +10,15 @@ def test_database_settings_defaults() -> None:
     cfg = DatabaseSettings(_env_file=None)
     assert cfg.database_url == "postgresql+asyncpg://repomind:repomind@localhost:5432/repomind"
     assert cfg.redis_url == "redis://localhost:6379/0"
+
+
+def test_normalize_async_database_url_handles_neon_sslmode() -> None:
+    """Verify Neon/Supabase postgres:// URLs with sslmode=require normalize for asyncpg."""
+    url, connect_args = normalize_async_database_url(
+        "postgresql://user:pass@ep-demo.neon.tech/neondb?sslmode=require&channel_binding=require"
+    )
+    assert url == "postgresql+asyncpg://user:pass@ep-demo.neon.tech/neondb"
+    assert connect_args == {"ssl": "require"}
 
 
 def test_chunk_table_ddl_includes_pgvector_tsvector_and_indexes() -> None:

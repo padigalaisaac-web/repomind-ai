@@ -1,4 +1,5 @@
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -23,6 +24,13 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await dispose_db()
 
 
+def _cors_origins() -> list[str]:
+    raw = os.environ.get("CORS_ORIGINS", "")
+    configured = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    defaults = ["http://localhost:3000", "http://127.0.0.1:3000"]
+    return list(dict.fromkeys([*defaults, *configured]))
+
+
 def create_app() -> FastAPI:
     """Create and configure the RepoMind-AI FastAPI application."""
     application = FastAPI(
@@ -32,10 +40,7 @@ def create_app() -> FastAPI:
     )
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-        ],
+        allow_origins=_cors_origins(),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
