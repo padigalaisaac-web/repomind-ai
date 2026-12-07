@@ -20,6 +20,7 @@ class EmbeddingSettings(BaseSettings):
     embedding_base_url: str = "http://localhost:11434"
     embedding_api_key: str | None = None
     openai_api_key: str | None = None
+    llm_api_key: str | None = None
     embedding_dimension: int = EMBEDDING_DIMENSION
     embedding_batch_size: int = 32
     embedding_timeout: float = 30.0
@@ -90,7 +91,9 @@ class HttpEmbedder:
         self._provider = settings.embedding_provider
         self._model = settings.embedding_model
         self._base_url = settings.embedding_base_url.rstrip("/")
-        self._api_key = settings.embedding_api_key or settings.openai_api_key
+        self._api_key = (
+            settings.embedding_api_key or settings.openai_api_key or settings.llm_api_key
+        )
         self._dimension = settings.embedding_dimension
         self._batch_size = max(1, settings.embedding_batch_size)
         self._timeout = settings.embedding_timeout
