@@ -33,7 +33,14 @@ export function Navbar() {
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
               <Code2 className="h-4 w-4" />
             </span>
-            <span className="text-sm font-semibold tracking-tight">RepoMind-AI</span>
+            <div className="flex flex-col">
+              <span className="text-sm font-semibold leading-tight tracking-tight">
+                RepoMind-AI
+              </span>
+              <span className="hidden text-[10px] text-zinc-400 sm:block">
+                Codebase Q&amp;A Assistant
+              </span>
+            </div>
           </Link>
 
           <nav className="flex items-center gap-1">
@@ -46,7 +53,7 @@ export function Navbar() {
               }`}
             >
               <MessageSquareCode className="h-3.5 w-3.5" />
-              Workspace
+              Ask &amp; Explore
             </Link>
             <Link
               href="/evals"
@@ -57,7 +64,7 @@ export function Navbar() {
               }`}
             >
               <BarChart3 className="h-3.5 w-3.5" />
-              Evals
+              Search Quality
             </Link>
           </nav>
         </div>
@@ -82,10 +89,10 @@ export function Navbar() {
               }`}
             />
             {healthy === true
-              ? "API Online"
+              ? "Ready"
               : healthy === false
-                ? "API Offline"
-                : "Checking API..."}
+                ? "Backend Offline"
+                : "Connecting..."}
           </span>
         </div>
       </div>

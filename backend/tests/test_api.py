@@ -7,7 +7,12 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
-from app.agent.loop import AgentSettings, LLMResponse, LLMToolCall
+from app.agent.loop import (
+    AgentSettings,
+    LLMResponse,
+    LLMToolCall,
+    LocalGroundedLLMClient,
+)
 from app.api.chat import (
     get_agent_settings,
     get_embedder_dep,
@@ -547,3 +552,76 @@ async def test_file_range_and_evals_endpoints() -> None:
     assert eval_data["total_queries"] == 1
     assert eval_data["vector_only"]["hit_at_1"] == 1.0
     assert eval_data["hybrid_rrf"]["hit_at_1"] == 1.0
+
+
+@pytest.mark.asyncio
+async def test_local_grounded_llm_produces_beginner_friendly_summary() -> None:
+    grep_rows = [
+        SimpleNamespace(
+            file_path="app/services/chunker.py",
+            start_line=150,
+            end_line=186,
+            symbol_name="chunk_python",
+            content=(
+                'def chunk_python(content: str, file_path: str) -> list:\n'
+                '    """Split a Python file into functions and classes safely."""\n'
+                "    return []\n"
+            ),
+        )
+    ]
+    vec_rows = [
+        SimpleNamespace(
+            id=1,
+            file_path="app/services/chunker.py",
+            start_line=150,
+            end_line=186,
+            symbol_name="chunk_python",
+            content=grep_rows[0].content,
+            cosine_distance=0.1,
+        )
+    ]
+    lex_rows = [
+        SimpleNamespace(
+            id=1,
+            file_path="app/services/chunker.py",
+            start_line=150,
+            end_line=186,
+            symbol_name="chunk_python",
+            content=grep_rows[0].content,
+            lexical_score=0.9,
+        )
+    ]
+    session = _make_mock_session([grep_rows, vec_rows, lex_rows, grep_rows])
+    redis = FakeRedis()
+    app = create_app()
+
+    async def _override_db():
+        yield session
+
+    async def _override_redis():
+        yield redis
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_redis] = _override_redis
+    app.dependency_overrides[get_llm_client] = lambda: LocalGroundedLLMClient()
+    app.dependency_overrides[get_embedder_dep] = lambda: DeterministicEmbedder()
+    app.dependency_overrides[get_rate_limit_settings] = lambda: RateLimitSettings(
+        rate_limit_requests=20,
+        rate_limit_window_seconds=60,
+    )
+    app.dependency_overrides[get_agent_settings] = lambda: AgentSettings(max_steps=4)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        resp = await client.post("/chat", json={"query": "How does chunk_python split Python files?"})
+
+    assert resp.status_code == 200
+    done = next(d for n, d in _parse_sse(resp.text) if n == "done")
+    assert "## Simple Summary" in done["answer"]
+    assert "Split a Python file into functions and classes safely." in done["answer"]
+    assert "[app/services/chunker.py:150-186]" in done["citations"]
+    tool_calls = [d for n, d in _parse_sse(resp.text) if n == "tool_call"]
+    grep_call = next(t for t in tool_calls if t["tool"] == "exact_symbol_grep")
+    assert grep_call["arguments"]["symbol"] == "chunk_python"

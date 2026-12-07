@@ -17,10 +17,12 @@ MAX_AGENT_STEPS = 4
 CITATION_RE = re.compile(r"\[([^\[\]:\s]+):(\d+)-(\d+)\]")
 
 SYSTEM_PROMPT = (
-    "You are RepoMind-AI, a code repository assistant. "
+    "You are RepoMind-AI, a friendly code repository assistant. "
     "Use the available tools (semantic_search, exact_symbol_grep, fetch_file_range) to inspect "
-    "the codebase before answering. Every technical claim must cite observed code using the "
-    "strict format [file_path:start-end] (for example, [app/services/chunker.py:10-25]). "
+    "the codebase before answering. Write clear, beginner-friendly explanations in plain English: "
+    "start with a short simple summary, then explain how it works step by step with bullet points, "
+    "and avoid unexplained jargon. Cite observed code using the strict format "
+    "[file_path:start-end] (for example, [app/services/chunker.py:10-25]). "
     "Never invent file paths, line numbers, or symbols."
 )
 
@@ -128,8 +130,67 @@ class OpenAICompatibleLLMClient:
         return LLMResponse(content=message.get("content"), tool_calls=parsed_calls)
 
 
+_DOCSTRING_RE = re.compile(r'^[ \t]*(?:"""|\'\'\')([\s\S]*?)(?:"""|\'\'\')', re.MULTILINE)
+_SYMBOL_CANDIDATE_RE = re.compile(
+    r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+|[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*)\b"
+)
+
+
+def _describe_file_role(file_path: str) -> str:
+    low = file_path.lower()
+    if "/tests/" in low or low.startswith("tests/") or "test_" in low:
+        return "automated tests"
+    if "/api/" in low:
+        return "web API route handler"
+    if "/agent/" in low:
+        return "AI assistant & tool logic"
+    if "/services/" in low:
+        return "core backend service logic"
+    if "/models/" in low or "/db/" in low:
+        return "database schema & models"
+    if "/core/" in low:
+        return "configuration & infrastructure"
+    if "/components/" in low or "/app/" in low and low.endswith((".tsx", ".ts")):
+        return "frontend UI component"
+    if low.endswith((".md", ".markdown")):
+        return "documentation"
+    return "source file"
+
+
+def _extract_plain_summary(content: str, file_path: str, symbol_name: str | None) -> str:
+    """Extract a readable plain-English summary from docstrings, comments, or Markdown."""
+    doc_match = _DOCSTRING_RE.search(content)
+    if doc_match:
+        cleaned = " ".join(doc_match.group(1).strip().split())
+        if cleaned:
+            return cleaned.rstrip(".") + "."
+
+    if file_path.lower().endswith((".md", ".markdown")):
+        for line in content.splitlines():
+            stripped = line.strip().lstrip("#").strip()
+            if stripped and not stripped.startswith(("```", "---", "|")):
+                return stripped.rstrip(".") + "."
+
+    comments = [
+        line.strip().lstrip("#/").strip()
+        for line in content.splitlines()
+        if line.strip().startswith(("#", "//")) and not line.strip().startswith("#!")
+    ]
+    if comments:
+        return comments[0].rstrip(".") + "."
+
+    role = _describe_file_role(file_path)
+    if symbol_name:
+        if "def " in content or "async def " in content or "function " in content:
+            return f"Defines `{symbol_name}` in {role}."
+        if "class " in content:
+            return f"Defines the `{symbol_name}` class in {role}."
+        return f"Implements `{symbol_name}` in {role}."
+    return f"Part of the {role} module."
+
+
 class LocalGroundedLLMClient:
-    """Offline tool-calling client for local demos without an external LLM server."""
+    """Offline tool-calling client producing beginner-friendly grounded explanations."""
 
     async def complete(
         self,
@@ -144,6 +205,22 @@ class LocalGroundedLLMClient:
         raw_query = user_msg.split("\n\nRetrieval preference:", 1)[0].strip()
 
         if not tool_messages and tools:
+            symbol_match = _SYMBOL_CANDIDATE_RE.search(raw_query)
+            if symbol_match:
+                return LLMResponse(
+                    tool_calls=[
+                        LLMToolCall(
+                            id="local_1",
+                            name="exact_symbol_grep",
+                            arguments={"symbol": symbol_match.group(1), "limit": 5},
+                        ),
+                        LLMToolCall(
+                            id="local_2",
+                            name="semantic_search",
+                            arguments={"query": raw_query, "top_k": 5},
+                        ),
+                    ]
+                )
             return LLMResponse(
                 tool_calls=[
                     LLMToolCall(
@@ -154,26 +231,29 @@ class LocalGroundedLLMClient:
                 ]
             )
 
-        if len(tool_messages) == 1 and tools:
-            try:
-                hits = json.loads(str(tool_messages[0].get("content", "[]")))
-            except json.JSONDecodeError:
-                hits = []
-            if isinstance(hits, list) and hits:
-                top = hits[0]
-                return LLMResponse(
-                    tool_calls=[
-                        LLMToolCall(
-                            id="local_2",
-                            name="fetch_file_range",
-                            arguments={
-                                "file_path": str(top["file_path"]),
-                                "start_line": int(top["start_line"]),
-                                "end_line": int(top["end_line"]),
-                            },
+        if len(tool_messages) <= 2 and tools:
+            has_fetched = any(m.get("name") == "fetch_file_range" for m in tool_messages)
+            if not has_fetched:
+                for m in tool_messages:
+                    try:
+                        hits = json.loads(str(m.get("content", "[]")))
+                    except json.JSONDecodeError:
+                        hits = []
+                    if isinstance(hits, list) and hits:
+                        top = hits[0]
+                        return LLMResponse(
+                            tool_calls=[
+                                LLMToolCall(
+                                    id="local_fetch",
+                                    name="fetch_file_range",
+                                    arguments={
+                                        "file_path": str(top["file_path"]),
+                                        "start_line": int(top["start_line"]),
+                                        "end_line": int(top["end_line"]),
+                                    },
+                                )
+                            ]
                         )
-                    ]
-                )
 
         collected_hits: list[dict[str, Any]] = []
         for msg in tool_messages:
@@ -189,8 +269,9 @@ class LocalGroundedLLMClient:
         if not collected_hits:
             return LLMResponse(
                 content=(
-                    f"No indexed code chunks matched `{raw_query}`. "
-                    "Please ingest a repository first or try a different symbol or keyword."
+                    f"I couldn't find any code matching **{raw_query}** in the indexed repository.\n\n"
+                    "- Make sure you ingested a repository at the top of the page first.\n"
+                    "- Try using a simpler keyword or exact function name (like `chunk_python` or `ingest`)."
                 )
             )
 
@@ -206,7 +287,40 @@ class LocalGroundedLLMClient:
                 seen_cites.add(cite)
                 unique.append(item)
 
-        lines = [f"Found {len(unique)} relevant section(s) for **{raw_query}**:", ""]
+        # Prefer primary source files with a named symbol ahead of incidental/test files.
+        unique.sort(
+            key=lambda item: (
+                1 if "test" in str(item.get("file_path", "")).lower() else 0,
+                0 if item.get("symbol_name") else 1,
+            )
+        )
+
+        primary = unique[0]
+        primary_cite = format_citation(
+            str(primary["file_path"]),
+            int(primary["start_line"]),
+            int(primary["end_line"]),
+        )
+        primary_symbol = primary.get("symbol_name")
+        primary_summary = _extract_plain_summary(
+            str(primary.get("content", "")),
+            str(primary["file_path"]),
+            str(primary_symbol) if primary_symbol else None,
+        )
+
+        intro_subject = (
+            f"**`{primary_symbol}`** in {primary_cite}"
+            if primary_symbol
+            else f"the code in {primary_cite}"
+        )
+
+        lines = [
+            "## Simple Summary",
+            f"For **{raw_query}**, the main implementation is {intro_subject}: {primary_summary}",
+            "",
+            "## Key Parts in the Code",
+        ]
+
         for item in unique[:4]:
             cite = format_citation(
                 str(item["file_path"]),
@@ -214,12 +328,22 @@ class LocalGroundedLLMClient:
                 int(item["end_line"]),
             )
             symbol = item.get("symbol_name")
-            label = f"`{symbol}` in {cite}" if symbol else cite
-            preview = " ".join(str(item.get("content", "")).splitlines()[:2]).strip()
-            if len(preview) > 140:
-                preview = f"{preview[:137]}..."
-            lines.append(f"- {label}: `{preview}`" if preview else f"- {label}")
+            summary = _extract_plain_summary(
+                str(item.get("content", "")),
+                str(item["file_path"]),
+                str(symbol) if symbol else None,
+            )
+            if symbol:
+                lines.append(f"- **`{symbol}`** in {cite}: {summary}")
+            else:
+                lines.append(f"- **File section** in {cite}: {summary}")
 
+        lines.extend(
+            [
+                "",
+                "Click any blue file link above to open and highlight the exact source code on the right.",
+            ]
+        )
         return LLMResponse(content="\n".join(lines))
 
 
