@@ -25,6 +25,7 @@ import {
 } from "@/components/CitationText";
 import { CodeSnippetPanel } from "@/components/CodeSnippetPanel";
 import {
+  API_BASE_URL,
   ApiError,
   fetchFileSnippet,
   ingestRepository,
@@ -45,6 +46,8 @@ interface ChatMessage {
   stepsUsed?: number;
   streaming?: boolean;
 }
+
+const SAMPLE_REPO_URL = "https://github.com/padigalaisaac-web/repomind-ai";
 
 const STARTER_QUESTIONS = [
   "How does chunk_python split Python files?",
@@ -118,7 +121,9 @@ export default function WorkspacePage() {
           setIngestError(err.message);
         }
       } else {
-        setIngestError("Could not reach the backend server. Make sure it is running on port 8000.");
+        setIngestError(
+          `Could not reach the backend API (${API_BASE_URL}). Verify the backend service is awake and CORS_ORIGINS allows this origin.`
+        );
       }
     } finally {
       setIngesting(false);
@@ -265,7 +270,9 @@ export default function WorkspacePage() {
       } else if (err instanceof ApiError) {
         setChatError(err.message);
       } else {
-        setChatError("Could not connect to the chat server. Make sure the backend is running.");
+        setChatError(
+          `Could not connect to the backend API (${API_BASE_URL}). Verify the backend service is awake and CORS_ORIGINS allows this origin.`
+        );
       }
     } finally {
       setStreaming(false);
@@ -365,8 +372,8 @@ export default function WorkspacePage() {
               type="button"
               disabled={ingesting}
               onClick={() => {
-                setRepoUrl("/workspace_repo");
-                void runIngest("/workspace_repo");
+                setRepoUrl(SAMPLE_REPO_URL);
+                void runIngest(SAMPLE_REPO_URL);
               }}
               className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700 disabled:opacity-50"
             >
