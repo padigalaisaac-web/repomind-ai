@@ -89,7 +89,9 @@ async def _clone_repo(repo_url: str, dest_dir: Path) -> None:
         )
 
 
-async def _invalidate_chat_cache(redis: Redis) -> None:
+async def _invalidate_chat_cache(redis: Redis | None) -> None:
+    if redis is None:
+        return
     try:
         cursor = 0
         while True:
@@ -106,7 +108,7 @@ async def _invalidate_chat_cache(redis: Redis) -> None:
 async def ingest_endpoint(
     payload: IngestRequest,
     session: Annotated[AsyncSession, Depends(get_db)],
-    redis: Annotated[Redis, Depends(get_redis)],
+    redis: Annotated[Redis | None, Depends(get_redis)],
     embedder: Annotated[Embedder, Depends(get_embedder_dep)],
 ) -> IngestResponse:
     """Clone (if remote URL) and index a repository into Postgres."""

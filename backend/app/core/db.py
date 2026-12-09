@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -11,6 +12,8 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase
+
+logger = logging.getLogger(__name__)
 
 
 class DatabaseSettings(BaseSettings):
@@ -88,9 +91,26 @@ async def get_db() -> AsyncIterator[AsyncSession]:
         yield session
 
 
-def get_redis_client() -> Redis:
-    """Create an async Redis client using the configured Redis URL."""
-    return Redis.from_url(settings.redis_url, decode_responses=True)
+def normalize_redis_url(raw_url: str) -> str | None:
+    """Extract and validate a redis://, rediss://, or unix:// URL (handles Upstash CLI snippets)."""
+    cleaned = raw_url.strip()
+    if not cleaned:
+        return None
+    for token in cleaned.split():
+        if token.startswith(("redis://", "rediss://", "unix://")):
+            return token
+    logger.warning(
+        "Ignoring invalid REDIS_URL scheme (expected redis://, rediss://, or unix://)."
+    )
+    return None
+
+
+def get_redis_client() -> Redis | None:
+    """Create an async Redis client when REDIS_URL is valid, or None to degrade gracefully."""
+    url = normalize_redis_url(settings.redis_url)
+    if url is None:
+        return None
+    return Redis.from_url(url, decode_responses=True)
 
 
 async def init_db() -> None:

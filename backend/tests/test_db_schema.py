@@ -1,7 +1,7 @@
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateIndex, CreateTable
 
-from app.core.db import DatabaseSettings, normalize_async_database_url
+from app.core.db import DatabaseSettings, normalize_async_database_url, normalize_redis_url
 from app.models.chunk import EMBEDDING_DIMENSION, Chunk
 
 
@@ -19,6 +19,14 @@ def test_normalize_async_database_url_handles_neon_sslmode() -> None:
     )
     assert url == "postgresql+asyncpg://user:pass@ep-demo.neon.tech/neondb"
     assert connect_args == {"ssl": "require"}
+
+
+def test_normalize_redis_url_handles_upstash_cli_and_invalid_urls() -> None:
+    assert (
+        normalize_redis_url("redis-cli --tls -u rediss://default:tok@foo.upstash.io:6379")
+        == "rediss://default:tok@foo.upstash.io:6379"
+    )
+    assert normalize_redis_url("https://foo.upstash.io") is None
 
 
 def test_chunk_table_ddl_includes_pgvector_tsvector_and_indexes() -> None:

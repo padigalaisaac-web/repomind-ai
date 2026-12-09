@@ -27,7 +27,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 def _cors_origins() -> list[str]:
     raw = os.environ.get("CORS_ORIGINS", "")
-    configured = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    configured = [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
     defaults = ["http://localhost:3000", "http://127.0.0.1:3000"]
     return list(dict.fromkeys([*defaults, *configured]))
 
@@ -42,6 +42,10 @@ def create_app() -> FastAPI:
     application.add_middleware(
         CORSMiddleware,
         allow_origins=_cors_origins(),
+        allow_origin_regex=os.environ.get(
+            "CORS_ORIGIN_REGEX",
+            r"^https://[a-zA-Z0-9-]+\.vercel\.app$",
+        ),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

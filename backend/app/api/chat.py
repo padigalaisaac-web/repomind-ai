@@ -35,13 +35,14 @@ class ChatRequest(BaseModel):
     top_k: int = Field(default=5, ge=1, le=20)
 
 
-async def get_redis() -> AsyncIterator[Redis]:
-    """Yield an async Redis client and close it when done."""
+async def get_redis() -> AsyncIterator[Redis | None]:
+    """Yield an async Redis client (or None if unconfigured) and close it when done."""
     client = get_redis_client()
     try:
         yield client
     finally:
-        await client.aclose()
+        if client is not None:
+            await client.aclose()
 
 
 def get_llm_client() -> LLMClient:
@@ -69,10 +70,12 @@ def get_agent_settings() -> AgentSettings:
 
 async def enforce_rate_limit(
     request: Request,
-    redis: Annotated[Redis, Depends(get_redis)],
+    redis: Annotated[Redis | None, Depends(get_redis)],
     rl_settings: Annotated[RateLimitSettings, Depends(get_rate_limit_settings)],
 ) -> None:
     """FastAPI dependency enforcing per-IP Redis rate limits."""
+    if redis is None:
+        return
     limiter = RateLimiter(
         redis,
         max_requests=rl_settings.rate_limit_requests,
@@ -90,14 +93,14 @@ async def chat_endpoint(
     payload: ChatRequest,
     _: Annotated[None, Depends(enforce_rate_limit)],
     session: Annotated[AsyncSession, Depends(get_db)],
-    redis: Annotated[Redis, Depends(get_redis)],
+    redis: Annotated[Redis | None, Depends(get_redis)],
     llm: Annotated[LLMClient, Depends(get_llm_client)],
     embedder: Annotated[Embedder, Depends(get_embedder_dep)],
     agent_settings: Annotated[AgentSettings, Depends(get_agent_settings)],
 ) -> StreamingResponse:
     """Stream grounded repository answers over SSE with bounded tools and Redis caching."""
-    cache = QueryCache(redis, ttl_seconds=CACHE_TTL_SECONDS)
-    cached = await cache.get(payload.query, payload.mode, payload.top_k)
+    cache = QueryCache(redis, ttl_seconds=CACHE_TTL_SECONDS) if redis is not None else None
+    cached = await cache.get(payload.query, payload.mode, payload.top_k) if cache else None
 
     async def event_stream() -> AsyncIterator[str]:
         if cached is not None:
@@ -131,7 +134,7 @@ async def chat_endpoint(
             ):
                 event_name = str(event["event"])
                 event_data: dict[str, Any] = event["data"]
-                if event_name == "done":
+                if event_name == "done" and cache is not None:
                     await cache.set(
                         payload.query,
                         payload.mode,
