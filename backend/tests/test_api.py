@@ -690,3 +690,22 @@ def test_enforce_strict_citations_expands_comma_grouped_citations() -> None:
     assert "[fake/c.py" not in cleaned
     assert "[app/a.py:1-10]" in cleaned
     assert "[app/b.py:20-30]" in cleaned
+
+
+@pytest.mark.asyncio
+async def test_unhandled_error_returns_json_with_cors_headers() -> None:
+    app = create_app()
+
+    @app.get("/boom")
+    async def boom() -> None:
+        raise RuntimeError("boom detail")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        resp = await client.get("/boom", headers={"Origin": "http://localhost:3000"})
+
+    assert resp.status_code == 500
+    assert "RuntimeError: boom detail" in resp.json()["detail"]
+    assert resp.headers.get("access-control-allow-origin") == "http://localhost:3000"

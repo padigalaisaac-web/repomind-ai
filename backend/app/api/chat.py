@@ -118,30 +118,33 @@ async def chat_endpoint(
         repo_root = Path(agent_settings.repo_root) if agent_settings.repo_root else None
         bounded_steps = max(1, min(agent_settings.max_steps, MAX_AGENT_STEPS))
 
-        async for event in run_agent_stream(
-            payload.query,
-            llm=llm,
-            session=session,
-            embedder=embedder,
-            mode=payload.mode,
-            top_k=payload.top_k,
-            max_steps=bounded_steps,
-            repo_root=repo_root,
-        ):
-            event_name = str(event["event"])
-            event_data: dict[str, Any] = event["data"]
-            if event_name == "done":
-                await cache.set(
-                    payload.query,
-                    payload.mode,
-                    payload.top_k,
-                    CachedChatResponse(
-                        answer=str(event_data["answer"]),
-                        citations=[str(c) for c in event_data["citations"]],
-                        steps_used=int(event_data["steps_used"]),
-                    ),
-                )
-            yield _format_sse(event_name, event_data)
+        try:
+            async for event in run_agent_stream(
+                payload.query,
+                llm=llm,
+                session=session,
+                embedder=embedder,
+                mode=payload.mode,
+                top_k=payload.top_k,
+                max_steps=bounded_steps,
+                repo_root=repo_root,
+            ):
+                event_name = str(event["event"])
+                event_data: dict[str, Any] = event["data"]
+                if event_name == "done":
+                    await cache.set(
+                        payload.query,
+                        payload.mode,
+                        payload.top_k,
+                        CachedChatResponse(
+                            answer=str(event_data["answer"]),
+                            citations=[str(c) for c in event_data["citations"]],
+                            steps_used=int(event_data["steps_used"]),
+                        ),
+                    )
+                yield _format_sse(event_name, event_data)
+        except Exception as exc:
+            yield _format_sse("error", {"detail": f"{type(exc).__name__}: {exc}"})
 
     return StreamingResponse(
         event_stream(),

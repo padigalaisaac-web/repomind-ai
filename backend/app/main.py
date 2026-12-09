@@ -3,8 +3,9 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api import chat_router, evals_router, files_router, ingest_router
@@ -49,6 +50,14 @@ def create_app() -> FastAPI:
     application.include_router(ingest_router)
     application.include_router(files_router)
     application.include_router(evals_router)
+
+    @application.exception_handler(Exception)
+    async def unhandled_exception_handler(_: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled error during request: %s", exc)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"{type(exc).__name__}: {exc}"},
+        )
 
     @application.get("/health")
     async def health() -> dict[str, str]:

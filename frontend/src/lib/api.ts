@@ -240,6 +240,8 @@ export async function streamChat(
           steps_used: Number(payload.steps_used ?? 0),
         });
         break;
+      case "error":
+        throw new ApiError(String(payload.detail ?? "Streaming chat error."), 500);
       default:
         break;
     }

@@ -15,7 +15,7 @@ _TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
 class EmbeddingSettings(BaseSettings):
     """Configuration for text embedding generation."""
 
-    embedding_provider: Literal["ollama", "openai", "deterministic"] = "ollama"
+    embedding_provider: Literal["ollama", "openai", "deterministic"] = "deterministic"
     embedding_model: str = "nomic-embed-text"
     embedding_base_url: str = "http://localhost:11434"
     embedding_api_key: str | None = None
